@@ -7,11 +7,14 @@ languages:
 - html
 products:
 - azure
-description: "The app is built as an ASP.NET 4.5 MVC application, using the OWIN OpenID Connect middleware to sign-in users."
+description: "Deprecated legacy ASP.NET 4.5 MVC sample for admin-restricted scopes. Use the current ASP.NET Core web app and consent guidance instead."
 urlFragment: active-directory-dotnet-admin-restricted-scopes-v2
 ---
 
 # Build an app with admin restricted scopes using the Microsoft identity platform endpoint
+
+> [!IMPORTANT]
+> **This sample is deprecated and is no longer maintained.** For current ASP.NET Core guidance, use the [ASP.NET Core web app tutorial](https://github.com/Azure-Samples/active-directory-aspnetcore-webapp-openidconnect-v2) and the [Microsoft identity platform permissions and consent guidance](https://learn.microsoft.com/entra/identity-platform/permissions-consent-overview).
 
 ![Build Badge](https://identitydivision.visualstudio.com/_apis/public/build/definitions/a7934fdd-dcde-4492-a406-7fad6ac00e17/51/badge)
 
