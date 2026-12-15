@@ -1,0 +1,105 @@
+# Queue from reviewed master only. Branch control on *every* protected resource
+# is mandatory; a condition inside editable YAML is not a security boundary.
+trigger: none
+pr: none
+parameters:
+- name: number
+  displayName: Same-repository App PR number
+  type: number
+  default: 0
+- name: head
+  displayName: Reviewed 40-character PR head
+  type: string
+  default: unset
+pool:
+  vmImage: windows-2022
+stages:
+- stage: Pending
+  jobs:
+  - job: Status
+    steps:
+    - template: live-status-steps.yml
+      parameters:
+        state: pending
+        number: ${{ parameters.number }}
+        head: ${{ parameters.head }}
+- stage: Build
+  jobs:
+  - job: Prepare
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - pwsh: |
+        ./build/Review-LiveHead.ps1 -Number $env:NUMBER -Head $env:HEAD_SHA
+        git fetch --no-tags origin "refs/pull/$env:NUMBER/head"
+        if ($LASTEXITCODE -or (git rev-parse FETCH_HEAD) -cne $env:HEAD_SHA) { throw 'PR head changed' }
+        git checkout --detach $env:HEAD_SHA
+        if ($LASTEXITCODE) { throw 'Checkout failed' }
+      env:
+        HEAD_SHA: ${{ parameters.head }}
+        NUMBER: ${{ parameters.number }}
+    - pwsh: ./build/test-sample.ps1
+      displayName: Restore, build and run isolated sample scenarios
+    - publish: $(Build.SourcesDirectory)/artifacts/sample/summary.json
+      artifact: build-mock-results
+      condition: always()
+    - pwsh: |
+        $site = New-Item -ItemType Directory "$(Build.ArtifactStagingDirectory)\site"
+        'bin','Content','Scripts','Views','fonts','Global.asax','Web.config','favicon.ico' | ForEach-Object {
+          Copy-Item "GroupManager\$_" $site.FullName -Recurse
+        }
+    - publish: $(Build.ArtifactStagingDirectory)/site
+      artifact: site
+- stage: Live
+  jobs:
+  - deployment: Pages
+    environment: GroupManager-Isolated-Lab
+    pool:
+      name: GroupManager-OneUse-Windows
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - checkout: self
+            persistCredentials: false
+          - download: none
+          - download: current
+            artifact: site
+          - pwsh: ./build/Review-LiveHead.ps1 -Number $env:NUMBER -Head $env:HEAD_SHA
+            env:
+              HEAD_SHA: ${{ parameters.head }}
+              NUMBER: ${{ parameters.number }}
+          - task: AzureKeyVault@2
+            inputs:
+              azureSubscription: GroupManager-Lab-WIF
+              KeyVaultName: $(labVault)
+              SecretsFilter: lab-client-secret,lab-user,lab-password
+          - pwsh: ./build/Test-LivePages.ps1
+            env:
+              LAB_SITE: $(Pipeline.Workspace)\site
+              LAB_CLIENT_ID: $(labClientId)
+              LAB_TENANT_ID: $(labTenantId)
+              LAB_CLIENT_SECRET: $(lab-client-secret)
+              LAB_USER: $(lab-user)
+              LAB_PASSWORD: $(lab-password)
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: $(Agent.TempDirectory)/GroupManager-live.xml
+              failTaskOnFailedTests: true
+              failTaskOnMissingResultsFile: true
+              publishRunAttachments: false
+- stage: Report
+  dependsOn: [Pending, Build, Live]
+  condition: and(always(), eq(dependencies.Pending.result, 'Succeeded'))
+  variables:
+    finalState: $[ iif(and(eq(dependencies.Build.result,'Succeeded'),eq(dependencies.Live.result,'Succeeded')), 'success', 'failure') ]
+  jobs:
+  - job: TerminalStatus
+    steps:
+    - template: live-status-steps.yml
+      parameters:
+        state: $(finalState)
+        number: ${{ parameters.number }}
+        head: ${{ parameters.head }}

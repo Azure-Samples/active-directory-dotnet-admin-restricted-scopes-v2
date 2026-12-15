@@ -1,0 +1,30 @@
+name: Sample CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  groupmanager:
+    name: GroupManager build and mock tests (net472)
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build MVC sample and run credential-free controller tests
+        shell: pwsh
+        run: .\build\test-sample.ps1
+      - name: Publish sanitized scenario outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: groupmanager-net472-${{ github.event.pull_request.head.sha || github.sha }}
+          path: artifacts/sample/summary.json
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,24 @@
+parameters:
+- name: state
+  type: string
+- name: number
+  type: number
+- name: head
+  type: string
+steps:
+- checkout: self
+  persistCredentials: false
+- task: AzureKeyVault@2
+  inputs:
+    azureSubscription: GroupManager-Status-WIF
+    KeyVaultName: $(statusVault)
+    SecretsFilter: status-private-key
+- pwsh: |
+    ./build/Set-LiveStatus.ps1 -Number $env:NUMBER -Head $env:HEAD_SHA -State $env:STATE
+  displayName: Report exact-head commit status
+  env:
+    NUMBER: ${{ parameters.number }}
+    HEAD_SHA: ${{ parameters.head }}
+    STATE: ${{ parameters.state }}
+    STATUS_CLIENT_ID: $(statusClientId)
+    STATUS_PRIVATE_KEY: $(status-private-key)

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="MSTest.TestAdapter" Version="3.9.3" />
+    <PackageReference Include="MSTest.TestFramework" Version="3.9.3" />
+    <!-- Compile against the legacy application's actual build, including the identity version under test. -->
+    <Reference Include="GroupManager" HintPath="..\..\GroupManager\bin\GroupManager.dll" />
+    <Reference Include="Microsoft.Identity.Client" HintPath="..\..\GroupManager\bin\Microsoft.Identity.Client.dll" />
+    <Reference Include="System.Web.Mvc" HintPath="..\..\GroupManager\bin\System.Web.Mvc.dll" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web" />
+  </ItemGroup>
+</Project>
