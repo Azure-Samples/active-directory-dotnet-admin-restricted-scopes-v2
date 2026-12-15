@@ -1,0 +1,17 @@
+name: Maintenance offline tests
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  planner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run required offline suite
+        run: python3 -B tests/maintenance/test_harness.py -v
+      - name: Check protected status transitions without credentials
+        shell: pwsh
+        run: ./tests/maintenance/live-status.tests.ps1

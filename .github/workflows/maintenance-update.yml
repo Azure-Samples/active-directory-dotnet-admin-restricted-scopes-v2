@@ -1,0 +1,132 @@
+name: Maintenance update
+on: workflow_dispatch
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: msal-maintenance-${{ github.repository_id }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+  PYTHONDONTWRITEBYTECODE: "1"
+jobs:
+  plan:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      ((github.repository_id == '61819479' && github.repository == 'Azure-Samples/active-directory-dotnet-admin-restricted-scopes-v2') ||
+       (github.repository_id == '1498169264' && github.repository == 'hossnrabbit/active-directory-dotnet-admin-restricted-scopes-v2' &&
+        vars.MAINTENANCE_FORK_VALIDATION == 'true'))
+    runs-on: ubuntu-latest
+    outputs:
+      decision: ${{ steps.plan.outputs.decision }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - id: plan
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          python3 scripts/maintenance/harness.py plan --repository "$GITHUB_REPOSITORY" --branch "$DEFAULT_BRANCH" --base "$GITHUB_SHA" --plan "$RUNNER_TEMP/plan.json"
+          echo "decision=$(jq -er .status "$RUNNER_TEMP/plan.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan.json
+          if-no-files-found: error
+  implement:
+    needs: plan
+    if: needs.plan.outputs.decision == 'update'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: plan, path: "${{ runner.temp }}"}
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          python scripts/maintenance/harness.py apply --repository "$GITHUB_REPOSITORY" --branch "$DEFAULT_BRANCH" --base "$GITHUB_SHA" --plan "$RUNNER_TEMP/plan.json"
+          git diff --binary --no-ext-diff > "$RUNNER_TEMP/update.patch"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: update, path: "${{ runner.temp }}/update.patch", if-no-files-found: error}
+  validate:
+    needs: implement
+    runs-on: windows-2022
+    outputs:
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: plan, path: "${{ runner.temp }}"}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: update, path: "${{ runner.temp }}"}
+      - id: check
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          # Never run tooling from an applied patch until paths and modes have been bounded.
+          names=$(git apply --numstat "$RUNNER_TEMP/update.patch" | cut -f3 | LC_ALL=C sort)
+          required=$(printf '%s\n' GroupManager/GroupManager.csproj GroupManager/packages.config)
+          with_redirects=$(printf '%s\n' GroupManager/GroupManager.csproj GroupManager/Web.config GroupManager/packages.config)
+          [[ "$names" == "$required" || "$names" == "$with_redirects" ]]
+          git apply --index "$RUNNER_TEMP/update.patch"
+          python scripts/maintenance/harness.py validate --repository "$GITHUB_REPOSITORY" --branch "$DEFAULT_BRANCH" --base "$GITHUB_SHA" --plan "$RUNNER_TEMP/plan.json"
+          echo "digest=$(sha256sum < "$RUNNER_TEMP/update.patch" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - shell: pwsh
+        run: ./build/test-sample.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: sample-results, path: artifacts/sample/summary.json, if-no-files-found: error}
+  publish:
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: ${{ github.repository_id == '61819479' && 'maintenance-upstream' || 'maintenance-fork' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: plan, path: "${{ runner.temp }}"}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: update, path: "${{ runner.temp }}"}
+      - name: Prepare vetted Git objects without checking out candidate code
+        env:
+          DIGEST: ${{ needs.validate.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  $RUNNER_TEMP/update.patch" | sha256sum --check
+          git apply --cached "$RUNNER_TEMP/update.patch"
+          tree=$(git write-tree)
+          git read-tree HEAD
+          version=$(jq -er .target "$RUNNER_TEMP/plan.json")
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]
+          bot=id4s-sample-maintenance-automation
+          if [[ "$GITHUB_REPOSITORY_ID" == 1498169264 ]]; then bot=id4s-groupmanager-fork-validation; fi
+          git config user.name "$bot[bot]"
+          git config user.email "$bot[bot]@users.noreply.github.com"
+          echo "CANDIDATE=$(git commit-tree "$tree" -p "$GITHUB_SHA" -m "Update GroupManager MSAL to $version")" >> "$GITHUB_ENV"
+          echo "UPDATE_BRANCH=maintenance/msal-$version" >> "$GITHUB_ENV"
+          echo "EXPECTED_APP=$bot" >> "$GITHUB_ENV"
+          jq -er '"Update GroupManager MSAL from \(.current) to \(.target).\n\nBase: `\(.base)`\nRelease: \(.release)\n\nWindows build and mock scenarios validated. Protected live checks require independent approval."' "$RUNNER_TEMP/plan.json" > "$RUNNER_TEMP/body.md"
+      - name: Check current base, release and open PR files again
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          python3 scripts/maintenance/harness.py recheck --repository "$GITHUB_REPOSITORY" --branch "$DEFAULT_BRANCH" --base "$GITHUB_SHA" --plan "$RUNNER_TEMP/plan.json"
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.MAINTENANCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MAINTENANCE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Push new ref and open PR in this repository only
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTUAL_APP: ${{ steps.app.outputs.app-slug }}
+        run: |
+          test "$ACTUAL_APP" = "$EXPECTED_APP"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --force-with-lease="refs/heads/$UPDATE_BRANCH:" "https://github.com/$GITHUB_REPOSITORY.git" "$CANDIDATE:refs/heads/$UPDATE_BRANCH"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$UPDATE_BRANCH" --title "Update GroupManager MSAL to ${UPDATE_BRANCH#maintenance/msal-}" --body-file "$RUNNER_TEMP/body.md"

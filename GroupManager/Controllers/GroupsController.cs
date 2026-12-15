@@ -1,11 +1,9 @@
 ﻿using GroupManager.Models;
 using GroupManager.Utils;
 using Microsoft.Identity.Client;
-using Newtonsoft.Json;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Net.Http;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using System.Web.Mvc;
@@ -14,6 +12,12 @@ namespace GroupManager.Controllers
 {
 	public class GroupsController : Controller
 	{
+		private readonly GraphDirectoryClient graph;
+
+		public GroupsController() : this(new GraphDirectoryClient()) { }
+
+		internal GroupsController(GraphDirectoryClient graph) { this.graph = graph; }
+
 		// For simplicity, this sample uses an in-memory data store instead of a db.
 		private ConcurrentDictionary<string, List<Group>> groupList = new ConcurrentDictionary<string, List<Group>>();
 
@@ -25,21 +29,8 @@ namespace GroupManager.Controllers
 
 			try
 			{
-				// Get a token for our admin-restricted set of scopes Microsoft Graph
-				string token = await GetGraphAccessToken(new string[] { "group.read.all" });
-
-				// Construct the groups query
-				HttpClient client = new HttpClient();
-				HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, Globals.MicrosoftGraphGroupsApi);
-				request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-
-				// Ensure a successful response
-				HttpResponseMessage response = await client.SendAsync(request);
-				response.EnsureSuccessStatusCode();
-
-				// Populate the data store with the first page of groups
-				string json = await response.Content.ReadAsStringAsync();
-				GroupResponse result = JsonConvert.DeserializeObject<GroupResponse>(json);
+				// Group enumeration needs an additional, admin-restricted delegated scope.
+				var result = await graph.GetFirstPageAsync<GroupResponse>(Globals.MicrosoftGraphGroupsApi, "group.read.all");
 				groupList[tenantId] = result.value;
 			}
 			catch (MsalUiRequiredException ex)
@@ -71,20 +62,6 @@ namespace GroupManager.Controllers
 
 			ViewBag.TenantId = tenantId;
 			return View(groupList[tenantId]);
-		}
-
-		/// <summary>
-		/// We obtain access token for Microsoft Graph with the scope "group.read.all". Since this access token was not obtained during the initial sign in process 
-		/// (OnAuthorizationCodeReceived), the user will be prompted to consent again.
-		/// </summary>
-		/// <returns></returns>
-		private async Task<string> GetGraphAccessToken(string[] scopes)
-		{
-			IConfidentialClientApplication cc = MsalAppBuilder.BuildConfidentialClientApplication();
-			IAccount userAccount = await cc.GetAccountAsync(ClaimsPrincipal.Current.GetMsalAccountId());
-
-			AuthenticationResult result = await cc.AcquireTokenSilent(scopes, userAccount).ExecuteAsync();
-			return result.AccessToken;
 		}
 	}
 }

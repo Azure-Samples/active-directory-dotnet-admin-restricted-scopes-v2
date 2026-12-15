@@ -1,11 +1,9 @@
 ﻿using GroupManager.Models;
 using GroupManager.Utils;
 using Microsoft.Identity.Client;
-using Newtonsoft.Json;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Net.Http;
 using System.Security.Claims;
 using System.Threading.Tasks;
 using System.Web.Mvc;
@@ -14,6 +12,12 @@ namespace GroupManager.Controllers
 {
 	public class UsersController : Controller
 	{
+		private readonly GraphDirectoryClient graph;
+
+		public UsersController() : this(new GraphDirectoryClient()) { }
+
+		internal UsersController(GraphDirectoryClient graph) { this.graph = graph; }
+
 		// For simplicity, this sample uses an in-memory data store instead of a db.
 		private ConcurrentDictionary<string, List<GroupManager.Models.User>> userList = new ConcurrentDictionary<string, List<GroupManager.Models.User>>();
 
@@ -25,24 +29,11 @@ namespace GroupManager.Controllers
 
 			try
 			{
-				// Get a token for the Microsoft Graph
-				string token = await GetGraphAccessToken();
-
-				// Construct the query
-				HttpClient client = new HttpClient();
-				HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, Globals.MicrosoftGraphUsersApi);
-				request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-
-				// Ensure a successful response
-				HttpResponseMessage response = await client.SendAsync(request);
-				response.EnsureSuccessStatusCode();
-
-				// Populate the data store with the first page of groups
-				string json = await response.Content.ReadAsStringAsync();
-				UserResponse result = JsonConvert.DeserializeObject<UserResponse>(json);
+				// The basic delegated scope is requested at initial sign-in.
+				var result = await graph.GetFirstPageAsync<UserResponse>(Globals.MicrosoftGraphUsersApi, "user.readbasic.all");
 				userList[tenantId] = result.value;
 			}
-			catch (MsalUiRequiredException ex)
+			catch (MsalUiRequiredException)
 			{
 				/*
                     If the tokens have expired or become invalid for any reason, ask the user to sign in again.
@@ -60,20 +51,6 @@ namespace GroupManager.Controllers
 
 			ViewBag.TenantId = tenantId;
 			return View(userList[tenantId]);
-		}
-
-		/// <summary>
-		/// We obtain access token for Microsoft Graph with the scope "user.readbasic.all". Since this access token was obtained during the initial sign in process 
-		/// (OnAuthorizationCodeReceived) and cached, the user will not be prompted to sign in again.
-		/// </summary>
-		/// <returns></returns>
-		private async Task<string> GetGraphAccessToken()
-		{
-			IConfidentialClientApplication cc = MsalAppBuilder.BuildConfidentialClientApplication();
-			var userAccount = await cc.GetAccountAsync(ClaimsPrincipal.Current.GetMsalAccountId());
-
-			AuthenticationResult result = await cc.AcquireTokenSilent(new string[] { "user.readbasic.all" }, userAccount).ExecuteAsync();
-			return result.AccessToken;
 		}
 	}
 }
